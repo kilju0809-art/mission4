@@ -34,6 +34,14 @@ python -m budget_app list -limit 10 -data-dir .\my-data
 
 새 거래나 예산을 바꿀 때는 기존 저장 파일을 `<파일명>.bak`으로 먼저 보관합니다. 예를 들어 거래 파일을 고치기 직전의 내용은 `transactions.jsonl.bak`에 남습니다. 잘못된 파일 복구가 필요하면 프로그램을 종료한 뒤 해당 `.bak` 파일을 원래 파일명으로 복사하세요. 백업은 가장 최근 변경 직전 한 세대입니다.
 
+PowerShell 복구 예시입니다. 프로그램을 종료하고 현재 파일을 보존한 뒤 백업을 복원합니다. 복원한 다음 목록 명령으로 JSONL을 읽을 수 있는지 확인하세요.
+
+```powershell
+Copy-Item .\data\transactions.jsonl .\data\transactions.jsonl.bad
+Copy-Item .\data\transactions.jsonl.bak .\data\transactions.jsonl -Force
+python -m budget_app list -limit 3
+```
+
 각 CLI 명령은 `.budget_app.lock` 파일로 저장 폴더를 잠급니다. 여러 터미널에서 동시에 실행하면 한 명령이 끝날 때까지 다음 명령이 기다리므로 서로의 변경을 덮어쓰는 일을 막습니다. Windows에서 잠금 대기가 10초 이상 지속되면 오류 안내 후 종료될 수 있으므로, 먼저 실행한 명령을 마친 뒤 재시도하세요. 프로세스가 종료되면 운영체제가 잠금을 해제합니다. 데이터 폴더는 개인 거래 정보이므로 `.gitignore`에서 Git 추적을 제외합니다.
 
 ### JSONL과 CSV를 비교한 선택 이유
@@ -43,7 +51,7 @@ python -m budget_app list -limit 10 -data-dir .\my-data
 | JSONL | 한 줄이 독립된 JSON 객체라 제너레이터로 읽기 쉽고, 필드 구조를 보존하며, 손상된 행 위치를 찾기 쉽습니다. | 줄 중간의 필드 수정은 불가능해 수정·삭제 시 새 파일로 다시 씁니다. |
 | CSV | 스프레드시트에서 바로 열고 다른 가계부와 교환하기 쉽습니다. | 태그 같은 여러 값은 문자열 규칙을 정해야 하고, 자료형과 중첩 구조를 직접 표현하기 어렵습니다. |
 
-내부 저장에는 구조화 필드와 태그 배열을 보존할 수 있는 JSONL을 선택했습니다. 사람과 스프레드시트 사이의 자료 교환은 CSV 가져오기·내보내기로 지원합니다.
+내부 보관과 스트리밍 조회에는 구조화 필드와 태그 배열을 보존할 수 있는 JSONL을 선택했습니다. 사람과 스프레드시트 사이의 자료 교환이나 다른 표 프로그램에 전달하는 목적이라면 CSV가 적합합니다. 이 프로그램은 저장에는 JSONL, 교환에는 CSV를 씁니다.
 
 ## 주요 명령
 
@@ -108,6 +116,8 @@ python -m budget_app budget set -month 2025-01 -amount 500000
 python -m budget_app summary -month 2025-01
 ```
 
+`budget set`은 월과 금액을 `budgets.jsonl`에 저장합니다. 같은 월을 다시 설정하면 그 월의 기존 행을 새 금액으로 교체해 월별 예산이 중복되지 않습니다. 거래는 `transactions.jsonl`에, 카테고리는 `categories.jsonl`에 각각 보관합니다.
+
 요약에는 총수입, 총지출, 잔액, 지출 카테고리 순위가 나옵니다. 예산이 있으면 지출 사용률을 표시하고 예산을 넘긴 경우 경고합니다.
 
 예시 데이터에서 수입 3,000,000원, 지출 215,000원, 예산 500,000원을 기록했다면 출력은 다음과 같습니다.
@@ -154,6 +164,13 @@ $ python -m budget_app category list
 
 $ python -m budget_app category remove -name hobby
 [삭제 완료] category=hobby
+```
+
+거래가 사용하는 카테고리를 삭제하려 하면 해당 거래를 먼저 수정하거나 지우라는 메시지와 함께 종료 코드 `2`를 반환합니다.
+
+```text
+$ python -m budget_app category remove -name food
+[오류] 'food' 카테고리를 사용하는 거래가 있어 삭제할 수 없습니다. 해당 거래를 수정하거나 삭제하세요.
 ```
 
 ### 거래 수정과 삭제
@@ -234,7 +251,16 @@ date,type,category,amount,memo,tags
 | `storage.py` | JSONL 제너레이터, 카테고리·예산 저장, 임시 파일 교체 |
 | `service.py` | 거래 추가·수정·삭제, 검색, 요약, CSV 입출력 |
 | `cli.py` | 명령 옵션, 대화형 입력, 사용자 메시지와 종료 코드 |
-| `decorators.py` | 실행 시간을 기록하는 `@measure_time` 데코레이터 |
+| `decorators.py` | 실행 시간의 `@measure_time`, 오류 변환의 `@friendly_errors` 데코레이터 |
+
+모듈의 함수 입출력 경계는 다음과 같습니다.
+
+| 경계 | 입력 | 출력 또는 책임 |
+| --- | --- | --- |
+| CLI → service | argparse 값 또는 대화형 문자열 | 검증된 서비스 호출, 안내 메시지와 종료 코드 |
+| service → models | 문자열과 정수 입력 | 검증된 `Transaction`, `Budget`, 요약값 또는 `AppError` |
+| service → storage | 도메인 객체와 검색 조건 | 저장 결과, `Iterator[Transaction]`, 존재 여부 |
+| storage → 파일 | dataclass를 변환한 JSON 객체 | UTF-8 JSONL을 줄 단위로 읽고 임시 파일로 교체 |
 
 ### 클래스 책임과 협력 범위
 
@@ -254,13 +280,27 @@ date,type,category,amount,memo,tags
 
 `@measure_time`은 업무 함수 결과를 바꾸지 않고 시작·종료 시각을 재서 표준 오류에 기록합니다. 월별 요약과 CSV 가져오기에 적용했습니다. `functools.wraps`로 원래 함수의 이름과 문서 정보를 보존하고, `ParamSpec`과 `TypeVar`로 감싼 함수의 매개변수와 반환 타입 관계를 유지합니다. 검증 오류 메시지는 입력을 받는 CLI에서 사용자가 바로 고칠 수 있도록 `AppError`와 함께 출력합니다. 시간 측정과 오류 안내의 책임을 나누어 업무 코드가 출력 문구를 직접 반복하지 않게 했습니다.
 
+`@friendly_errors`는 서비스 계층 경계에 붙여 `OSError`, `csv.Error`, `ValueError`, `TypeError`를 공통 `AppError` 메시지로 바꿉니다. 이미 구체적인 안내를 가진 `AppError`는 그대로 전달해 날짜 오류처럼 필드별 힌트가 유지됩니다. 일반 함수뿐 아니라 제너레이터 함수도 감싸므로 오류가 `yield` 중 발생했을 때도 같은 규칙을 적용합니다. `add_transaction`, `iter_transactions`, `search`, `update_transaction`, `delete_transaction`, 카테고리 관리, 예산 설정, 요약, CSV 입출력에서 실제 사용합니다.
+
+공통 처리는 다음 순서로 이어집니다.
+
+1. `models.py`의 검증 함수가 날짜·금액·타입 오류를 구체적인 `AppError`로 만듭니다.
+2. 서비스 메서드의 `@friendly_errors`가 예상 가능한 Python·파일·CSV 오류를 사용자 안내가 가능한 `AppError`로 정리합니다.
+3. `cli.main()`이 `AppError`를 한 번 출력하고 종료 코드 `2`를 반환합니다.
+4. `@measure_time`은 요약·가져오기 실행 시간을 별도로 표준 오류에 남깁니다.
+
+그래서 각 서비스 메서드가 반복해서 같은 `try/except`와 오류 출력 코드를 작성하지 않습니다. 특정 필드 오류의 상세 메시지는 보존하고, 예상하지 못한 표준 라이브러리 오류는 공통 문구로 수렴합니다.
+
 ```python
 def iter_transactions(self) -> Iterator[Transaction]: ...
 def update(self, transaction_id: str,
            transform: Callable[[Transaction], Transaction]) -> Transaction | None: ...
+def set_budget(self, month: str, amount: int | str) -> Budget: ...
+def export_csv(self, output_path: Path, month: str | None = None,
+               from_date: str | None = None, to_date: str | None = None) -> int: ...
 ```
 
-첫 번째 힌트는 조회 결과가 거래 객체를 하나씩 내보내는 반복자임을 알려줍니다. 두 번째는 수정 함수가 거래를 받아 수정된 거래를 반환하고, ID가 없으면 `None`이라는 계약을 보여줍니다. 편집기와 정적 분석기가 호출 실수를 더 일찍 찾도록 돕습니다.
+첫 번째 힌트는 조회 결과가 거래 객체를 하나씩 내보내는 반복자임을 알려줍니다. 두 번째는 수정 함수가 거래를 받아 수정된 거래를 반환하고, ID가 없으면 `None`이라는 계약을 보여줍니다. `set_budget`의 `Budget` 반환은 저장한 월·금액을 알려주고, `export_csv`의 `int` 반환은 처리한 행 수를 나타냅니다. 편집기와 정적 분석기가 호출 실수를 더 일찍 찾도록 돕습니다.
 
 ### 오류 안내와 종료 코드
 
@@ -274,6 +314,15 @@ def update(self, transaction_id: str,
 | 예상하지 못한 내부 오류 | 오류 유형과 입력·저장 파일 확인 안내, 스택 트레이스 미출력 | `1` |
 | 사용자가 입력 취소 | 취소 안내 | `130` |
 | 정상 처리 | 완료 메시지 또는 목록 | `0` |
+
+PowerShell에서 종료 코드를 직접 확인하는 예시입니다.
+
+```powershell
+python -m budget_app list -limit 1
+$LASTEXITCODE  # 정상 실행이면 0
+python -m budget_app summary -month 2025-13
+$LASTEXITCODE  # 입력 검증 오류이면 2
+```
 
 사용자 입력과 파일 오류는 원인과 해결 힌트를 출력합니다. 예상하지 못한 내부 예외도 스택 트레이스 대신 오류 유형과 확인할 항목을 안내하고 종료 코드 `1`로 끝납니다.
 
@@ -289,8 +338,21 @@ def update(self, transaction_id: str,
 
 JSONL 행이 평균 250바이트라고 가정하면 100,000건의 거래 파일은 약 25MB입니다. 실제 크기는 메모와 태그 길이에 따라 달라집니다. 지금 구조는 순차 검색과 스트리밍 읽기에 적합하지만, 저장 건수가 커지면 ID 발급과 쓰기 재작성 비용이 증가합니다. 다음 단계는 날짜·카테고리별 오프셋 인덱스와 별도 ID 인덱스를 추가하거나 월별 파일로 나눠 전체 탐색과 재작성 범위를 줄이는 것입니다. 더 많은 동시 사용자와 복잡한 조건 검색이 필요하면 SQLite의 인덱스와 트랜잭션으로 옮기는 편이 적합합니다.
 
+개선 우선순위는 다음과 같습니다. 먼저 ID→파일 위치와 날짜·카테고리→파일 위치 인덱스를 만들어 검색과 수정 대상을 빠르게 찾습니다. 그 뒤 100,000건 이상에서 재작성 시간이 실제 병목으로 확인되면 월별 JSONL 분할을 추가합니다. 여러 프로세스의 장기 동시 작업이 주 요구가 되면 인덱스를 직접 유지하는 대신 SQLite로 전환합니다.
+
 ### CSV 가져오기 실패와 복구
 
-가져오기는 CSV 행을 위에서부터 검증합니다. 유효하지 않은 행은 줄 번호와 이유를 표시하고 건너뜁니다. 검증을 통과한 행은 한 묶음으로 임시 JSONL에 기록하고, 마지막 `os.replace`가 성공할 때 기존 파일을 한 번에 바꿉니다. 파일 읽기나 임시 파일 쓰기가 실패하면 원본 거래 파일은 유지됩니다. 일부 행만 잘못된 경우에는 정상 행만 저장되는 부분 성공 정책입니다. 전부 취소하려면 이전 `transactions.jsonl.bak`을 프로그램을 종료한 뒤 복원하면 됩니다.
+가져오기는 CSV 행을 위에서부터 검증합니다. 유효하지 않은 행은 줄 번호와 이유를 표시하고 건너뜁니다. 검증을 통과한 행은 한 묶음으로 임시 JSONL에 기록하고, 마지막 `os.replace`가 성공할 때 기존 파일을 한 번에 바꿉니다. 파일 읽기나 임시 파일 쓰기가 실패하면 원본 거래 파일은 유지됩니다.
+
+부분 성공과 전체 롤백 기준은 다음과 같습니다.
+
+- CSV 행의 날짜·타입·카테고리·금액 오류 — 해당 행만 건너뛰고 유효한 행은 저장합니다. 출력의 `imported`, `skipped`, 줄 번호 안내로 결과를 확인합니다.
+- CSV를 열 수 없음, 인코딩·헤더 오류 — 전체 가져오기를 중단하며 거래 파일을 변경하지 않습니다.
+- 임시 파일 기록이나 최종 교체 오류 — 새 파일을 적용하지 않고 기존 거래 파일을 유지합니다. 직전 버전은 `transactions.jsonl.bak`에 남습니다.
+- 유효 행도 모두 취소해야 함 — 프로그램을 닫고 README의 백업 복구 명령으로 `transactions.jsonl.bak`을 복원합니다.
+
+따라서 기본 정책은 잘못된 행을 제외한 부분 성공입니다. 파일 자체를 안전하게 저장하지 못하면 기존 거래 전체를 보존하는 롤백입니다.
 
 `os.replace`는 파일 하나를 교체하는 동안 다른 프로세스가 반쯤 쓴 내용을 읽지 않게 합니다. 프로세스 잠금은 이 CLI를 사용하는 여러 실행의 변경이 겹치지 않도록 합니다. 잠금은 동일한 `-data-dir`을 사용하는 이 프로그램 인스턴스 사이에서 동작합니다. JSONL 파일을 외부 편집기나 다른 프로그램에서 동시에 바꾸면 잠금이 적용되지 않으므로, 편집 전 프로그램을 종료하고 편집 후 JSON 유효성을 확인해야 합니다. 백업 파일은 한 세대만 자동 보관합니다.
+
+이 세 안전장치의 역할은 다릅니다. 백업은 교체 전 데이터를 복구할 수 있게 남깁니다. `.budget_app.lock`은 두 CLI 프로세스가 같은 파일을 동시에 갱신하지 않게 순서를 정합니다. 임시 파일과 `os.replace`는 독자가 부분 작성 파일을 보지 않도록 파일 교체 시점을 원자적으로 만듭니다. 세 장치는 함께 사용되지만 백업은 외부 편집기와의 충돌까지 자동 병합하지 않습니다.

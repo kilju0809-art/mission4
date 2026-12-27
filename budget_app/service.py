@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-from .decorators import measure_time
+from .decorators import friendly_errors, measure_time
 from .models import (
     AppError,
     Transaction,
@@ -58,6 +58,7 @@ class BudgetService:
     def __init__(self, files: DataFiles) -> None:
         self.files = files
 
+    @friendly_errors
     def add_transaction(
         self,
         transaction_date: str,
@@ -88,6 +89,7 @@ class BudgetService:
         self.files.transactions.add_many([transaction])
         return transaction
 
+    @friendly_errors
     def iter_transactions(self, limit: int | None = None) -> Iterator[Transaction]:
         count = 0
         for transaction in self.files.transactions.iter_transactions():
@@ -96,6 +98,7 @@ class BudgetService:
             yield transaction
             count += 1
 
+    @friendly_errors
     def search(self, criteria: SearchCriteria) -> Iterator[Transaction]:
         from_date = validate_date(criteria.from_date) if criteria.from_date else None
         to_date = validate_date(criteria.to_date) if criteria.to_date else None
@@ -118,6 +121,7 @@ class BudgetService:
                 continue
             yield transaction
 
+    @friendly_errors
     def update_transaction(self, transaction_id: str, changes: dict[str, object]) -> Transaction | None:
         allowed = {"date", "type", "category", "amount", "memo", "tags"}
         if not changes or not set(changes).issubset(allowed):
@@ -138,15 +142,19 @@ class BudgetService:
 
         return self.files.transactions.update(transaction_id, update)
 
+    @friendly_errors
     def delete_transaction(self, transaction_id: str) -> bool:
         return self.files.transactions.delete(transaction_id)
 
+    @friendly_errors
     def add_category(self, name: str) -> bool:
         return self.files.categories.add(name)
 
+    @friendly_errors
     def list_categories(self) -> list[str]:
         return self.files.categories.list()
 
+    @friendly_errors
     def remove_category(self, name: str) -> bool:
         name = validate_category_name(name)
         if name not in self.files.categories.list():
@@ -155,9 +163,11 @@ class BudgetService:
             raise AppError(f"'{name}' 카테고리를 사용하는 거래가 있어 삭제할 수 없습니다. 해당 거래를 수정하거나 삭제하세요.")
         return self.files.categories.remove(name)
 
+    @friendly_errors
     def set_budget(self, month: str, amount: int | str) -> Budget:
         return self.files.budgets.set(validate_month(month), validate_amount(amount))
 
+    @friendly_errors
     @measure_time
     def make_summary(self, month: str, top: int = 5) -> Summary:
         month = validate_month(month)
@@ -179,6 +189,7 @@ class BudgetService:
         ranked = sorted(expense_by_category.items(), key=lambda item: (-item[1], item[0].casefold()))[:top]
         return Summary(month, income, expense, tuple(ranked), count, self.files.budgets.get(month))
 
+    @friendly_errors
     @measure_time
     def import_csv(self, source_path: Path) -> ImportResult:
         imported_rows: list[tuple[str, str, str, int, str, tuple[str, ...]]] = []
@@ -217,6 +228,7 @@ class BudgetService:
         self.files.transactions.add_many(transactions)
         return ImportResult(len(transactions), len(errors), tuple(errors))
 
+    @friendly_errors
     def export_csv(
         self,
         output_path: Path,
