@@ -1,0 +1,4 @@
+date,type,category,amount,memo,tags
+2025-01-15,expense,food,15000,점심,meal
+2025-01-16,income,salary,3000000,월급,payday
+2025-01-17,expense,hobby,25000,책,book

@@ -249,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(argv)
         files = DataFiles(args.data_dir)
-        _run(args, BudgetService(files))
+        with files.exclusive_lock():
+            _run(args, BudgetService(files))
         return 0
     except AppError as exc:
         print(f"[오류] {exc}", file=sys.stderr)

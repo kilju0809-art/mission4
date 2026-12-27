@@ -1,0 +1,6 @@
+data/
+examples/demo-data/
+__pycache__/
+*.py[cod]
+*.tmp
+*.bak

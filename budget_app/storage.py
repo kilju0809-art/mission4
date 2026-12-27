@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, TypeVar
@@ -18,6 +20,7 @@ DEFAULT_CATEGORIES = ("food", "transport", "rent", "salary", "education", "healt
 def _write_jsonl_atomic(path: Path, records: Iterable[dict[str, object]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
+    backup_temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", newline="\n", dir=path.parent,
@@ -27,14 +30,23 @@ def _write_jsonl_atomic(path: Path, records: Iterable[dict[str, object]]) -> Non
             for record in records:
                 temporary.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
                 temporary.write("\n")
+        if path.exists():
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=path.parent, prefix=f".{path.name}.", suffix=".bak.tmp", delete=False,
+            ) as backup_temporary:
+                backup_temporary_path = Path(backup_temporary.name)
+            shutil.copyfile(path, backup_temporary_path)
+            os.replace(backup_temporary_path, path.with_name(f"{path.name}.bak"))
+            backup_temporary_path = None
         os.replace(temporary_path, path)
         temporary_path = None
     finally:
-        if temporary_path is not None:
-            try:
-                temporary_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        for temporary in (temporary_path, backup_temporary_path):
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def _read_jsonl(path: Path, convert: Callable[[dict[str, object]], T]) -> Iterator[T]:
@@ -48,7 +60,7 @@ def _read_jsonl(path: Path, convert: Callable[[dict[str, object]], T]) -> Iterat
                     if not isinstance(raw, dict):
                         raise ValueError("JSONL 행은 객체여야 합니다.")
                     yield convert(raw)
-                except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                except (json.JSONDecodeError, ValueError, TypeError, AppError) as exc:
                     raise AppError(
                         f"저장 파일 {path.name}의 {line_number}번째 줄을 읽을 수 없습니다. "
                         "파일을 백업한 뒤 해당 줄의 JSON과 필드를 확인하세요."
@@ -230,3 +242,41 @@ class DataFiles:
         self.transactions = TransactionRepository(self.transactions_path)
         self.categories = CategoryStore(self.categories_path)
         self.budgets = BudgetStore(self.budgets_path)
+
+    @contextmanager
+    def exclusive_lock(self) -> Iterator[None]:
+        """직렬화해 CLI 프로세스가 동시에 저장 파일을 바꾸지 않도록 합니다."""
+        lock_path = self.directory / ".budget_app.lock"
+        try:
+            lock_file = lock_path.open("a+b")
+        except OSError as exc:
+            raise AppError(f"저장 폴더 {self.directory}의 잠금을 열 수 없습니다. 경로와 권한을 확인하세요.") from exc
+        with lock_file:
+            if os.name == "nt":
+                import msvcrt
+
+                try:
+                    lock_file.seek(0, os.SEEK_END)
+                    if lock_file.tell() == 0:
+                        lock_file.write(b"\0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                except OSError as exc:
+                    raise AppError("저장 폴더 잠금을 얻지 못했습니다. 다른 실행을 마친 뒤 다시 시도하세요.") from exc
+                try:
+                    yield
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                try:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                except OSError as exc:
+                    raise AppError("저장 폴더 잠금을 얻지 못했습니다. 다른 실행을 마친 뒤 다시 시도하세요.") from exc
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
