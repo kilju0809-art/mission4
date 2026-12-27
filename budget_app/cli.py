@@ -264,4 +264,11 @@ def main(argv: list[str] | None = None) -> int:
     except EOFError:
         print("\n[안내] 입력이 끝나 작업을 취소했습니다.", file=sys.stderr)
         return 130
+    except Exception as exc:
+        print(
+            f"[오류] 예상하지 못한 내부 오류가 발생했습니다 ({type(exc).__name__}). "
+            "입력값과 저장 파일을 확인하고 다시 시도하세요.",
+            file=sys.stderr,
+        )
+        return 1
 
